@@ -1,0 +1,152 @@
+import { useQuery } from "@tanstack/react-query";
+import { AlertCircle, RefreshCw, Music2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { GigCard } from "@/components/gig-card";
+import { AddGigForm } from "@/components/add-gig-form";
+import type { Gig } from "@shared/schema";
+import { Link } from "wouter"; // ✅ NEW
+
+import logo from "@/assets/wegig-main.png";
+
+type GigsResponse = { count: number; gigs: Gig[] };
+
+export default function Home() {
+  const { data, isLoading, isError, error, refetch, isFetching } =
+    useQuery<GigsResponse>({
+      queryKey: ["/api/gigs"],
+    });
+
+  const gigs = data?.gigs ?? [];
+
+  return (
+    <div className="min-h-screen bg-background text-foreground">
+      <header className="sticky top-0 z-50 w-full border-b bg-background/90 backdrop-blur supports-[backdrop-filter]:bg-background/70">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+          {/* LOGO ONLY (CLICKABLE) */}
+          <div className="flex items-center">
+            <Link href="/" aria-label="Go to home"> {/* ✅ NEW */}
+              <img
+                src={logo}
+                alt="WeGig"
+                className="h-12 w-auto cursor-pointer transition-opacity hover:opacity-90 active:opacity-80" // ✅ optional polish
+                data-testid="img-logo"
+              />
+            </Link>
+          </div>
+
+          <div className="flex items-center gap-3">
+            {isFetching && !isLoading ? (
+              <div className="hidden sm:flex items-center gap-2 text-xs text-muted-foreground">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                Refreshing…
+              </div>
+            ) : null}
+
+            <Badge
+              variant="secondary"
+              className="text-sm"
+              data-testid="badge-gig-count"
+            >
+              {gigs.length} {gigs.length === 1 ? "Gig" : "Gigs"}
+            </Badge>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <div className="grid lg:grid-cols-[1.5fr_1fr] gap-8">
+          <section>
+            <h2
+              className="text-2xl font-semibold font-display mb-6"
+              data-testid="heading-gig-history"
+            >
+              Gig History
+            </h2>
+
+            {isLoading ? (
+              <div className="space-y-4">
+                {[1, 2, 3].map((i) => (
+                  <Card key={i}>
+                    <CardHeader>
+                      <Skeleton className="h-6 w-3/4" />
+                      <Skeleton className="h-4 w-1/2" />
+                    </CardHeader>
+                    <CardContent>
+                      <Skeleton className="h-4 w-full" />
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            ) : isError ? (
+              <Alert variant="destructive" data-testid="alert-error">
+                <AlertCircle className="h-4 w-4" />
+                <AlertTitle>Failed to load gig history</AlertTitle>
+                <AlertDescription className="space-y-3">
+                  <p>
+                    {error instanceof Error
+                      ? error.message
+                      : "Unable to connect to the gig API. Please try again later."}
+                  </p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => refetch()}
+                    className="mt-2"
+                    data-testid="button-retry"
+                  >
+                    <RefreshCw className="h-4 w-4 mr-2" />
+                    Retry
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            ) : gigs.length === 0 ? (
+              <Card className="p-12">
+                <div className="text-center space-y-4">
+                  <div className="flex justify-center">
+                    <div className="rounded-full bg-primary/10 p-6">
+                      <Music2 className="h-12 w-12 text-primary" />
+                    </div>
+                  </div>
+                  <div>
+                    <h3
+                      className="text-xl font-semibold mb-2 font-display"
+                      data-testid="text-empty-state-title"
+                    >
+                      No gigs yet
+                    </h3>
+                    <p
+                      className="text-muted-foreground"
+                      data-testid="text-empty-state-message"
+                    >
+                      Add your first concert to start building your gig diary!
+                    </p>
+                  </div>
+                </div>
+              </Card>
+            ) : (
+              <div className="space-y-4" data-testid="list-gigs">
+                {gigs.map((gig) => (
+                  <GigCard key={gig.id} gig={gig} />
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section>
+            <h2
+              className="text-2xl font-semibold font-display mb-6"
+              data-testid="heading-add-gig"
+            >
+              Log New Gig
+            </h2>
+            <AddGigForm />
+          </section>
+        </div>
+      </main>
+    </div>
+  );
+}

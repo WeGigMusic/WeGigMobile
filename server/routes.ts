@@ -1,87 +1,145 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
+import type { ApiError } from "./types";
+import { fetchWithTimeout, parseResponseSafely } from "./fetch";
+import {
+  ticketmasterSearchEvents,
+  ticketmasterSearchVenues,
+  ticketmasterGetEventById,
+} from "./routes/ticketmaster";
+import { setlistArtistLast } from "./routes/setlist";
 
-const EXTERNAL_API_BASE = "https://157e620b-d8fb-4a4a-a43f-a24b82c1bdc4-00-sokvlfjo4sjl.spock.replit.dev";
+const EXTERNAL_API_BASE =
+  process.env.EXTERNAL_API_BASE ?? "https://we-gig-api--mrwegig.replit.app";
 
-async function parseResponseSafely(response: Response) {
-  const contentType = response.headers.get("content-type");
-  
-  if (contentType && contentType.includes("application/json")) {
-    try {
-      return await response.json();
-    } catch (error) {
-      console.error("Failed to parse JSON response:", error);
-      return null;
-    }
+/* ---------------- Utils ---------------- */
+
+function normalizeGigsPayload(data: any): { count: number; gigs: any[] } {
+  if (Array.isArray(data)) return { count: data.length, gigs: data };
+  if (data?.gigs && Array.isArray(data.gigs)) {
+    return { count: Number(data.count ?? data.gigs.length), gigs: data.gigs };
   }
-  
-  const text = await response.text();
-  console.log("Non-JSON response received:", text.substring(0, 200));
-  return null;
+  return { count: 0, gigs: [] };
 }
 
-export async function registerRoutes(app: Express): Promise<Server> {
-  app.get("/api/gigs", async (req, res) => {
-    try {
-      const response = await fetch(`${EXTERNAL_API_BASE}/gigs`);
-      
-      if (!response.ok) {
-        const data = await parseResponseSafely(response);
-        return res.status(response.status).json({
-          message: data?.message || `External API error: ${response.statusText}`,
-        });
-      }
+function buildQueryString(query: Record<string, unknown>) {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) {
+    if (v === undefined || v === null) continue;
+    qs.set(k, String(v));
+  }
+  return qs.toString();
+}
 
-      const data = await parseResponseSafely(response);
-      if (data === null) {
-        return res.status(500).json({
-          message: "External API returned invalid response format",
-        });
-      }
-      
-      res.json(data);
-    } catch (error) {
-      console.error("Error fetching gigs:", error);
-      res.status(500).json({
-        message: "Failed to fetch gigs from external API",
-      });
-    }
+function proxyErrorMessage(data: unknown, response: Response) {
+  return (
+    (data as any)?.message ||
+    (data as any)?.error ||
+    `External API error: ${response.status} ${response.statusText}`
+  );
+}
+
+/* ---------------- Routes ---------------- */
+
+export async function registerRoutes(app: Express): Promise<Server> {
+  /* ---------- GIGS (proxy to external API) ---------- */
+
+  app.get("/api/gigs", async (_req, res) => {
+    const r = await fetchWithTimeout(`${EXTERNAL_API_BASE}/gigs`);
+    const data = await parseResponseSafely(r);
+    if (!r.ok)
+      return res.status(r.status).json({
+        message: proxyErrorMessage(data, r),
+      } satisfies ApiError);
+    return res.json(normalizeGigsPayload(data));
   });
 
   app.post("/api/gigs", async (req, res) => {
-    try {
-      const response = await fetch(`${EXTERNAL_API_BASE}/gigs`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(req.body),
-      });
-
-      if (!response.ok) {
-        const data = await parseResponseSafely(response);
-        return res.status(response.status).json({
-          message: data?.message || `External API error: ${response.statusText}`,
-        });
-      }
-
-      const data = await parseResponseSafely(response);
-      if (data === null) {
-        return res.status(500).json({
-          message: "External API returned invalid response format",
-        });
-      }
-
-      res.status(201).json(data);
-    } catch (error) {
-      console.error("Error creating gig:", error);
-      res.status(500).json({
-        message: "Failed to create gig. The external API may be unavailable.",
-      });
-    }
+    const r = await fetchWithTimeout(`${EXTERNAL_API_BASE}/gigs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req.body),
+    });
+    const data = await parseResponseSafely(r);
+    if (!r.ok)
+      return res.status(r.status).json({
+        message: proxyErrorMessage(data, r),
+      } satisfies ApiError);
+    return res.status(201).json(data);
   });
 
-  const httpServer = createServer(app);
+  app.patch("/api/gigs/:id", async (req, res) => {
+    const r = await fetchWithTimeout(
+      `${EXTERNAL_API_BASE}/gigs/${req.params.id}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(req.body),
+      },
+    );
+    const data = await parseResponseSafely(r);
+    if (!r.ok)
+      return res.status(r.status).json({
+        message: proxyErrorMessage(data, r),
+      } satisfies ApiError);
+    return res.json(data);
+  });
 
-  return httpServer;
+  app.delete("/api/gigs/:id", async (req, res) => {
+    const r = await fetchWithTimeout(
+      `${EXTERNAL_API_BASE}/gigs/${req.params.id}`,
+      { method: "DELETE" },
+    );
+    const data = await parseResponseSafely(r);
+    if (!r.ok)
+      return res.status(r.status).json({
+        message: proxyErrorMessage(data, r),
+      } satisfies ApiError);
+    return res.json(data);
+  });
+
+  /* ---------- TICKETMASTER (LOCAL, not external) ---------- */
+  // External API does NOT have /tm/venues/search, so we serve these locally.
+
+  app.get("/api/tm/events/search", ticketmasterSearchEvents);
+
+  // ✅ Local event-by-id (supports GigCard "Tickets" for TM-linked gigs)
+  app.get("/api/tm/events/:id", ticketmasterGetEventById);
+
+  // If you ever need to flip back to proxying event-by-id, keep this ready:
+  /*
+  app.get("/api/tm/events/:id", async (req, res) => {
+    const r = await fetchWithTimeout(
+      `${EXTERNAL_API_BASE}/tm/events/${req.params.id}`,
+    );
+    const data = await parseResponseSafely(r);
+    if (!r.ok)
+      return res.status(r.status).json({
+        message: proxyErrorMessage(data, r),
+      } satisfies ApiError);
+    return res.json(data);
+  });
+  */
+
+  app.get("/api/tm/venues/search", ticketmasterSearchVenues);
+
+  /* ---------- SETLIST.FM (LOCAL) ---------- */
+  app.get("/api/setlist/artist/last", setlistArtistLast);
+
+  /* ---------- MUSICBRAINZ (proxy to external API) ---------- */
+
+  app.get("/api/mb/artists/search", async (req, res) => {
+    const qs = buildQueryString(req.query as any);
+    const r = await fetchWithTimeout(
+      `${EXTERNAL_API_BASE}/mb/artists/search?${qs}`,
+    );
+    const data = await parseResponseSafely(r);
+    if (!r.ok)
+      return res.status(r.status).json({
+        message: proxyErrorMessage(data, r),
+      } satisfies ApiError);
+    return res.json(data);
+  });
+
+  return createServer(app);
 }
